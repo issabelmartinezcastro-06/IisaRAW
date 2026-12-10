@@ -20,7 +20,7 @@ Aplicación de escritorio para Windows que revela y convierte fotos CR2 de Canon
 
 ## Instalarla
 
-Haz doble clic en `Instalar IisaRAW.exe`. No hace falta tener Python ni permisos de administrador. Como el instalador no está firmado, Windows puede avisar de "editor desconocido": pulsa "Más información" y "Ejecutar de todas formas".
+Descarga `Instalar.IisaRAW.exe` de la [última versión](https://github.com/issabelmartinezcastro-06/IisaRAW/releases/latest) y haz doble clic. No hace falta tener Python ni permisos de administrador. Como el instalador no está firmado, Windows puede avisar de "editor desconocido": pulsa "Más información" y "Ejecutar de todas formas".
 
 ## Abrirla desde el código
 
