@@ -63,6 +63,7 @@ class App(tk.Tk):
         super().__init__()
         e.escala = self.winfo_fpixels("1i") / 96
         self.title("IisaRAW")
+        self.iconbitmap(default=str(Path(__file__).with_name("icono.ico")))
         ancho = min(e.px(1280), self.winfo_screenwidth())
         alto = min(e.px(720), self.winfo_screenheight() - e.px(80))
         self.geometry(f"{ancho}x{alto}")
@@ -620,6 +621,8 @@ class App(tk.Tk):
 if __name__ == "__main__":
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)  # texto nítido en Windows
+        # Para que la barra de tareas muestre nuestro icono y no el de Python
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("iisacasstro.IisaRAW")
     except Exception:
         pass
     App().mainloop()
