@@ -8,11 +8,12 @@ Aplicación de escritorio para Windows que revela y convierte fotos CR2 de Canon
 
 ## Qué hace
 
-- Abre una carpeta de fotos CR2.
-- Ajuste automático o "Como la cámara".
-- Controles de brillo, luces, sombras, contraste, color, calidez y nitidez.
-- Comparación sin retoques.
-- Exporta una foto o todas en JPG o TIFF, a tamaño original o a 2048 px.
+- Abre una carpeta de fotos CR2 y las enseña en miniatura.
+- Seis estilos con vista previa: Como la cámara, Arreglar sola, Más luz, Más color, Cálida y Blanco y negro.
+- Ajuste a mano de brillo, sombras, luces, contraste, color, temperatura y nitidez.
+- Botón para ver el antes.
+- Aplicar los ajustes de una foto a todas, y deshacer paso a paso.
+- Guarda una foto o todas: para guardar (JPG completo), para redes (JPG 2048 px) o para imprimir (TIFF).
 - No modifica los CR2 ni sobrescribe exportaciones anteriores.
 
 ## Cómo abrirla
