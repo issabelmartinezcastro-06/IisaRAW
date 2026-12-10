@@ -1,6 +1,6 @@
-"""Motor de revelado: abre un CR2, aplica los ajustes y guarda JPG o TIFF.
+"""Motor de revelado: abre un RAW, aplica los ajustes y guarda JPG o TIFF.
 
-El CR2 original nunca se modifica.
+El RAW original nunca se modifica.
 """
 import io
 import os
@@ -11,6 +11,7 @@ import numpy as np
 import rawpy
 from PIL import Image, ImageCms, ImageFilter, ImageOps
 
+EXTENSIONES = (".cr2", ".cr3", ".nef", ".arw")  # Canon, Canon, Nikon, Sony
 PERFIL_SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 
@@ -32,7 +33,66 @@ class Foto:
     curva: np.ndarray    # (3, 4096): iguala el RAW al color y brillo de la camara
 
 
+def _fin_cr3(archivo):
+    """Donde deberia acabar un CR3, segun el tamano que declara cada caja."""
+    total = os.fstat(archivo.fileno()).st_size
+    fin = 0
+    while fin < total:
+        archivo.seek(fin)
+        cabecera = archivo.read(16)
+        largo = int.from_bytes(cabecera[:4], "big")
+        if largo == 1:  # tamano largo, en 8 bytes
+            largo = int.from_bytes(cabecera[8:16], "big")
+        if largo < 8:
+            break
+        fin += largo
+    return fin
+
+
+def _fin_arw(archivo):
+    """Donde acaban los datos de imagen que anuncia un ARW (es un TIFF por dentro)."""
+    orden = "little" if archivo.read(4)[:2] == b"II" else "big"
+
+    def numero(n):
+        return int.from_bytes(archivo.read(n), orden)
+
+    pendientes, vistos, fin = [numero(4)], set(), 0
+    while pendientes:
+        posicion = pendientes.pop()
+        if not posicion or posicion in vistos:
+            continue
+        vistos.add(posicion)
+        archivo.seek(posicion)
+        entradas = [archivo.read(12) for _ in range(numero(2))]
+        pendientes.append(numero(4))
+        valores = {}
+        for entrada in entradas:
+            clave, tipo, cuantos = (int.from_bytes(entrada[a:b], orden) for a, b in ((0, 2), (2, 4), (4, 8)))
+            if clave not in (273, 279, 324, 325, 330):  # posiciones, tamanos y apartados
+                continue
+            ancho = 2 if tipo == 3 else 4
+            crudo = entrada[8:12]
+            if ancho * cuantos > 4:
+                archivo.seek(int.from_bytes(crudo, orden))
+                crudo = archivo.read(ancho * cuantos)
+            valores[clave] = [int.from_bytes(crudo[i * ancho:(i + 1) * ancho], orden) for i in range(cuantos)]
+        pendientes += valores.get(330, [])
+        for donde, cuanto in ((273, 279), (324, 325)):
+            fin = max([fin] + [a + b for a, b in zip(valores.get(donde, []), valores.get(cuanto, []))])
+    return fin
+
+
+def _comprobar_entero(ruta):
+    """Un CR3 o ARW a medio copiar puede abrirse sin dar error y salir destrozado."""
+    medir = {".cr3": _fin_cr3, ".arw": _fin_arw}.get(Path(ruta).suffix.lower())
+    if medir:
+        with open(ruta, "rb") as archivo:
+            if medir(archivo) > os.fstat(archivo.fileno()).st_size:
+                raise rawpy.LibRawIOError("archivo incompleto")
+
+
 def abrir(ruta, previa=False):
+    _comprobar_entero(ruta)
     with rawpy.imread(str(ruta)) as raw:
         pixeles = raw.postprocess(
             use_camera_wb=True,
@@ -41,7 +101,10 @@ def abrir(ruta, previa=False):
             gamma=(2.4, 12.92),
             half_size=previa,
         )
-        miniatura = raw.extract_thumb()
+        try:
+            miniatura = raw.extract_thumb()
+        except (rawpy.LibRawNoThumbnailError, rawpy.LibRawUnsupportedThumbnailError):
+            miniatura = None
     if previa:
         paso = max(1, max(pixeles.shape[:2]) // 1400)
         pixeles = pixeles[::paso, ::paso].copy()
@@ -51,7 +114,7 @@ def abrir(ruta, previa=False):
 def _curva_camara(pixeles, miniatura):
     """Compara el RAW con el JPG que lleva dentro y calcula como acercarlos."""
     x = np.linspace(0, 1, 4096, dtype=np.float32)
-    if miniatura.format != rawpy.ThumbFormat.JPEG:
+    if miniatura is None or miniatura.format != rawpy.ThumbFormat.JPEG:
         return np.stack([x, x, x])
     jpg = Image.open(io.BytesIO(miniatura.data)).convert("RGB")
     jpg.thumbnail((600, 600))
@@ -143,15 +206,41 @@ def _luz(foto, a):
     return np.asarray(revelar(foto, a), dtype=np.float32) / 255 @ LUMA
 
 
+def _bloque_exif(datos):
+    exif = Image.Exif()
+    exif.load(b"Exif\x00\x00" + datos)
+    return exif
+
+
+def _leer_exif(origen):
+    """Devuelve los datos generales y los de la toma que guarda el RAW."""
+    tipo = Path(origen).suffix.lower()
+    if tipo == ".cr3":
+        # Pillow no abre CR3: los datos van en dos cajas al principio, CMT1 y CMT2
+        with open(origen, "rb") as archivo:
+            inicio = archivo.read(1024 * 1024)
+        cajas = []
+        for nombre in (b"CMT1", b"CMT2"):
+            i = inicio.index(nombre)
+            largo = int.from_bytes(inicio[i - 4:i], "big")
+            cajas.append(_bloque_exif(inicio[i + 4:i - 4 + largo]))
+        return cajas[0], dict(cajas[1])
+    if tipo == ".arw":
+        # Pillow no abre el ARW como imagen, pero si lee sus datos
+        todo = _bloque_exif(Path(origen).read_bytes())
+        return todo, todo.get_ifd(0x8769)
+    with Image.open(origen) as raw:
+        todo = raw.getexif()
+        return todo, todo.get_ifd(0x8769)
+
+
 def datos_camara(origen, ancho, alto):
-    """EXIF del CR2 para la copia: camara, objetivo, fecha y exposicion.
+    """EXIF del RAW para la copia: camara, objetivo, fecha y exposicion.
 
     Se dejan fuera la ubicacion y los numeros de serie.
     """
     try:
-        with Image.open(origen) as cr2:
-            todo = cr2.getexif()
-            toma = todo.get_ifd(0x8769)
+        todo, toma = _leer_exif(origen)
         datos = Image.Exif()
         for clave in (271, 272, 306, 315, 33432):  # marca, modelo, fecha, autor, copyright
             if todo.get(clave):

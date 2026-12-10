@@ -1,4 +1,4 @@
-"""IisaRAW: ventana para revelar y convertir fotos CR2."""
+"""IisaRAW: ventana para revelar y convertir fotos RAW."""
 import ctypes
 import io
 import queue
@@ -45,7 +45,7 @@ SALIDAS = [
 
 
 def miniatura(ruta):
-    """El JPG pequeño que la cámara guarda dentro del CR2, ya derecho."""
+    """El JPG pequeño que la cámara guarda dentro del RAW, ya derecho."""
     with rawpy.imread(str(ruta)) as raw:
         datos = raw.extract_thumb()
         giro = raw.sizes.flip
@@ -56,7 +56,16 @@ def miniatura(ruta):
     imagen = imagen.convert("RGB")
     imagen.thumbnail((320, 320))
     giros = {3: Image.ROTATE_180, 5: Image.ROTATE_90, 6: Image.ROTATE_270}
+    if giro in (5, 6) and imagen.height > imagen.width:
+        return imagen  # la cámara ya la guardó de pie
     return imagen.transpose(giros[giro]) if giro in giros else imagen
+
+
+def explicar(error):
+    """Los fallos al leer el RAW, dichos para que se entiendan."""
+    if isinstance(error, rawpy.LibRawError):
+        return "el archivo está dañado o es de un tipo que todavía no sé leer."
+    return str(error)
 
 
 class App(tk.Tk):
@@ -86,7 +95,7 @@ class App(tk.Tk):
         self.pendiente = None
         self.exportando = False
         self.avance = None     # 0..1 mientras se exporta
-        self.mensaje = "Elige la carpeta donde están tus fotos CR2."
+        self.mensaje = "Elige la carpeta donde están tus fotos RAW."
         recuerdo = memoria.leer()
         self.guardado = recuerdo.get("ajustes") or {}  # texto de la ruta -> ajustes
         self.carpeta = recuerdo.get("carpeta") or ""
@@ -226,7 +235,7 @@ class App(tk.Tk):
         d.caja(8, 16, 420, 330, 20, relleno=e.BLANCO, borde=e.TINTA)
         d.caja(168, 6, 100, 22, 3, relleno=e.AMARILLO)
         d.texto(218, 66, "¡Hola! Son 3 pasos", 28, e.TINTA, tipo="titulo", ancla="mm")
-        pasos = [("1", e.AMARILLO, "Elige tus fotos", "La carpeta donde están tus CR2."),
+        pasos = [("1", e.AMARILLO, "Elige tus fotos", "Las de tu Canon, Nikon o Sony."),
                  ("2", e.MENTA, "Toca un estilo", "Ves cómo queda antes de elegir."),
                  ("3", e.ROSA, "Guarda", "Tus originales no se tocan.")]
         for i, (numero, color, titulo, texto) in enumerate(pasos):
@@ -339,9 +348,10 @@ class App(tk.Tk):
             self.abrir_carpeta(carpeta)
 
     def abrir_carpeta(self, carpeta):
-        fotos = sorted(p for p in Path(carpeta).iterdir() if p.suffix.lower() == ".cr2")
+        fotos = sorted(p for p in Path(carpeta).iterdir()
+                       if p.suffix.lower() in motor.EXTENSIONES and p.is_file() and not p.name.startswith("._"))
         if not fotos:
-            messagebox.showinfo("IisaRAW", "En esa carpeta no hay fotos CR2.")
+            messagebox.showinfo("IisaRAW", "En esa carpeta no hay fotos RAW de Canon (CR2, CR3), Nikon (NEF) o Sony (ARW).")
             return
         self._recordar()  # lo de la carpeta anterior
         self.carpeta = str(carpeta)
@@ -412,7 +422,7 @@ class App(tk.Tk):
                     imagenes[clave] = motor.revelar(chica, replace(a, nitidez=0))
                 self.cola.put(("foto", ruta, foto, chica, auto, imagenes))
             except Exception as error:
-                self.cola.put(("error", f"No pude abrir {ruta.name}: {error}"))
+                self.cola.put(("error", f"No pude abrir {ruta.name}: {explicar(error)}"))
 
         threading.Thread(target=cargar, daemon=True).start()
 
@@ -651,7 +661,7 @@ class App(tk.Tk):
                         a = propios.get(ruta, motor.Ajustes())
                     motor.guardar(motor.revelar(foto, a), ruta, carpeta, formato, lado)
                 except Exception as error:
-                    fallos.append(f"{ruta.name}: {error}")
+                    fallos.append(f"{ruta.name}: {explicar(error)}")
             self.cola.put(("fin", len(rutas) - len(fallos), fallos, carpeta))
 
         threading.Thread(target=trabajar, daemon=True).start()
@@ -662,7 +672,7 @@ class App(tk.Tk):
             if mensaje[0] == "foto" and mensaje[1] == self.actual:
                 _, _, self.foto, self.chica, self.auto, self.imagenes_estilo = mensaje
                 if not self.exportando:
-                    self._decir(f"{self.actual.name}  ·  tu CR2 original no se modifica")
+                    self._decir(f"{self.actual.name}  ·  tu original no se modifica")
                 self._pintar_muestras()
                 self._activar_controles()
                 self._pintar()
