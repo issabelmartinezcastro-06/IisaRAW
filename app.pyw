@@ -12,6 +12,7 @@ import rawpy
 from PIL import Image, ImageTk
 
 import estilo as e
+import memoria
 import motor
 
 # clave, nombre, qué hace cada extremo, mínimo
@@ -86,8 +87,17 @@ class App(tk.Tk):
         self.exportando = False
         self.avance = None     # 0..1 mientras se exporta
         self.mensaje = "Elige la carpeta donde están tus fotos CR2."
-        self.salida = "grande"
+        recuerdo = memoria.leer()
+        self.guardado = recuerdo.get("ajustes") or {}  # texto de la ruta -> ajustes
+        self.carpeta = recuerdo.get("carpeta") or ""
+        self.salida = recuerdo.get("salida")
+        if self.salida not in [s[0] for s in SALIDAS]:
+            self.salida = "grande"
+        self.memoria_pendiente = None
         self.cola = queue.Queue()
+        self.pedido = None                      # última vista previa solicitada
+        self.hay_pedido = threading.Event()
+        threading.Thread(target=self._dibujante, daemon=True).start()
 
         self._crear_cabecera()
         self._crear_tira()
@@ -96,10 +106,11 @@ class App(tk.Tk):
         self.bind("<Up>", lambda ev: self._vecina(-1))
         self.bind("<Down>", lambda ev: self._vecina(1))
         self._poner_controles(motor.Ajustes())
-        self._elegir_salida("grande")
+        self._elegir_salida(self.salida)
         self._pestana("estilos")
         self._activar_controles()
-        self.after(50, self._leer_cola)
+        self.protocol("WM_DELETE_WINDOW", self._cerrar)
+        self.after(20, self._leer_cola)
 
     # ---------- construcción ----------
     def _crear_cabecera(self):
@@ -305,6 +316,7 @@ class App(tk.Tk):
         d = e.Dibujo(300, 20, e.CREMA)
         d.texto(150, 10, pista, 11.5, e.GRIS, 500, "mm")
         self.pista_salida.poner(d)
+        self._programar_memoria()
 
     def _activar_controles(self):
         libre = not self.exportando
@@ -322,7 +334,7 @@ class App(tk.Tk):
     def elegir_carpeta(self):
         if self.exportando:
             return
-        carpeta = filedialog.askdirectory(title="Carpeta con las fotos")
+        carpeta = filedialog.askdirectory(title="Carpeta con las fotos", initialdir=self.carpeta or None)
         if carpeta:
             self.abrir_carpeta(carpeta)
 
@@ -331,7 +343,16 @@ class App(tk.Tk):
         if not fotos:
             messagebox.showinfo("IisaRAW", "En esa carpeta no hay fotos CR2.")
             return
-        self.fotos, self.ajustes, self.actual, self.foto = fotos, {}, None, None
+        self._recordar()  # lo de la carpeta anterior
+        self.carpeta = str(carpeta)
+        self.fotos, self.actual, self.foto = fotos, None, None
+        self.ajustes = {}
+        for ruta in fotos:
+            try:
+                self.ajustes[ruta] = motor.Ajustes(**{k: int(v) for k, v in self.guardado[str(ruta)].items()})
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass
+        self._programar_memoria()
         self.miniaturas = {}
         self.historial, self.gesto = [], None
         self.tanda += 1
@@ -413,9 +434,32 @@ class App(tk.Tk):
             self.ajustes[ruta] = a
         else:
             self.ajustes.pop(ruta, None)
+        self._programar_memoria()
+
+    # ---------- memoria ----------
+    def _programar_memoria(self):
+        if not self.memoria_pendiente:
+            self.memoria_pendiente = self.after(800, self._recordar)
+
+    def _recordar(self):
+        if self.memoria_pendiente:
+            self.after_cancel(self.memoria_pendiente)
+            self.memoria_pendiente = None
+        for ruta in self.fotos:
+            if ruta in self.ajustes:
+                self.guardado[str(ruta)] = asdict(self.ajustes[ruta])
+            else:
+                self.guardado.pop(str(ruta), None)
+        memoria.escribir({"ajustes": self.guardado, "carpeta": self.carpeta, "salida": self.salida})
+
+    def _cerrar(self):
+        self._recordar()
+        self.destroy()
 
     def _soltar_deslizador(self):
-        self.gesto = None
+        if self.gesto is not None:
+            self.gesto = None
+            self._programar_vista()  # ahora con toda la calidad
 
     def aplicar_estilo(self, clave):
         if self.foto:
@@ -489,9 +533,9 @@ class App(tk.Tk):
         self._pintar()
 
     def _programar_vista(self):
-        if self.pendiente:
-            self.after_cancel(self.pendiente)
-        self.pendiente = self.after(70, self._pintar)
+        # Sin reiniciar la espera: así la foto va cambiando mientras se arrastra
+        if not self.pendiente:
+            self.pendiente = self.after(15, self._pintar)
 
     def _pintar(self):
         self.pendiente = None
@@ -500,21 +544,45 @@ class App(tk.Tk):
             return
         self.flechas[0].place(x=e.px(4), rely=0.5, anchor="w")
         self.flechas[1].place(relx=1, x=-e.px(4), rely=0.5, anchor="e")
-        self.lienzo.delete("all")
         if not self.foto:
+            self.lienzo.delete("all")
             return
-        a = motor.Ajustes() if self.mostrando_original else self._leer_controles()
-        ancho_lienzo, alto_lienzo = self.lienzo.winfo_width(), self.lienzo.winfo_height()
-        imagen = motor.revelar(self.foto, a)
-        imagen.thumbnail((max(ancho_lienzo - e.px(148), 100), max(alto_lienzo - e.px(56), 100)), Image.LANCZOS)
+        original = self.mostrando_original
+        a = motor.Ajustes() if original else self._leer_controles()
+        hueco = (max(self.lienzo.winfo_width() - e.px(148), 100), max(self.lienzo.winfo_height() - e.px(56), 100))
+        self.pedido = (self.foto, a, hueco, original, self.gesto is not None)
+        self.hay_pedido.set()
+
+    def _dibujante(self):
+        """Hilo aparte que calcula la vista previa; si hay varias en cola, solo la última."""
+        while True:
+            self.hay_pedido.wait()
+            self.hay_pedido.clear()
+            foto, a, hueco, original, borrador = self.pedido
+            try:
+                alto, ancho = foto.pixeles.shape[:2]
+                escala = min(1, hueco[0] / ancho, hueco[1] / alto)
+                tam = (max(1, round(ancho * escala)), max(1, round(alto * escala)))
+                if borrador:  # mientras se arrastra: con menos píxeles, mucho más rápido
+                    imagen = motor.revelar(motor.Foto(foto.pixeles[::2, ::2], foto.curva), a)
+                else:
+                    imagen = motor.revelar(foto, a)
+                imagen = imagen.resize(tam, Image.BILINEAR if borrador else Image.LANCZOS)
+                self.cola.put(("vista", foto, imagen, original))
+            except Exception as error:
+                self.cola.put(("error", f"No pude mostrar la foto: {error}"))
+
+    def _dibujar_vista(self, imagen, original):
+        self.lienzo.delete("all")
         self._vista = ImageTk.PhotoImage(imagen)
+        ancho_lienzo, alto_lienzo = self.lienzo.winfo_width(), self.lienzo.winfo_height()
         x, y = ancho_lienzo // 2, alto_lienzo // 2
         medio_ancho, medio_alto = imagen.width // 2 + e.px(10), imagen.height // 2 + e.px(10)
         caja = (x - medio_ancho, y - medio_alto, x + medio_ancho, y + medio_alto)
         self.lienzo.create_rectangle(*(v + e.px(7) for v in caja), fill=e.SOMBRA, width=0)
         self.lienzo.create_rectangle(*caja, fill=e.BLANCO, outline=e.TINTA, width=e.px(2))
         self.lienzo.create_image(x, y, image=self._vista)
-        cinta = "ANTES" if self.mostrando_original else None
+        cinta = "ANTES" if original else None
         d = e.Dibujo(110, 26)
         d.caja(5, 2, 100, 22, 3, relleno=e.ROSA if cinta else e.AMARILLO)
         if cinta:
@@ -602,6 +670,8 @@ class App(tk.Tk):
                 _, _, i, ruta, imagen = mensaje
                 self.miniaturas[ruta] = imagen
                 self._pintar_ficha(i)
+            elif mensaje[0] == "vista" and mensaje[1] is self.foto:
+                self._dibujar_vista(mensaje[2], mensaje[3])
             elif mensaje[0] == "error":
                 self._decir(mensaje[1])
             elif mensaje[0] == "avance":
@@ -615,7 +685,7 @@ class App(tk.Tk):
                 self._decir(f"¡Listo! {hechas} foto(s) guardadas en {carpeta}")
                 if fallos:
                     messagebox.showwarning("Algunas fotos fallaron", "\n".join(fallos[:10]))
-        self.after(50, self._leer_cola)
+        self.after(20, self._leer_cola)
 
 
 if __name__ == "__main__":

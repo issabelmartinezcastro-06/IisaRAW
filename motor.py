@@ -119,19 +119,52 @@ def revelar(foto, a):
 
 
 def automatico(foto, base=None):
-    """Propone brillo, luces y sombras segun como esta repartida la luz."""
+    """Propone brillo, luces y sombras sin lavar las zonas claras."""
     a = Ajustes(nitidez=base.nitidez if base else 20)
     muestra = Foto(foto.pixeles[::4, ::4], foto.curva)
-    v = np.asarray(revelar(muestra, Ajustes(nitidez=0)), dtype=np.float32) / 255
-    luz = v @ LUMA
+    luz = _luz(muestra, Ajustes(nitidez=0))
     mediana = max(float(np.median(luz)), 0.03)
-    pasos = np.log2(_a_lineal(np.float32(0.48)) / _a_lineal(np.float32(mediana)))
-    a.brillo = int(np.clip(pasos * 25, -25, 35))
+    pasos = np.log2(_a_lineal(np.float32(0.46)) / _a_lineal(np.float32(mediana)))
+    deseado = a.brillo = int(np.clip(pasos * 20, -25, 25))
     a.sombras = int(np.clip((luz < 0.22).mean() * 110, 0, 45))
     a.luces = -int(np.clip((luz > 0.9).mean() * 250, 0, 50))
     a.contraste = 5
     a.saturacion = 4
+    # Si al aclarar crecen las zonas muy claras (fondos), se baja el brillo
+    # y se compensa abriendo las sombras, que no tocan el fondo
+    limite = (luz > 0.85).mean() + 0.02
+    while a.brillo > 0 and (_luz(muestra, a) > 0.85).mean() > limite:
+        a.brillo = max(0, a.brillo - 3)
+    a.sombras = min(45, a.sombras + max(0, deseado - a.brillo) // 2)
     return a
+
+
+def _luz(foto, a):
+    return np.asarray(revelar(foto, a), dtype=np.float32) / 255 @ LUMA
+
+
+def datos_camara(origen, ancho, alto):
+    """EXIF del CR2 para la copia: camara, objetivo, fecha y exposicion.
+
+    Se dejan fuera la ubicacion y los numeros de serie.
+    """
+    try:
+        with Image.open(origen) as cr2:
+            todo = cr2.getexif()
+            toma = todo.get_ifd(0x8769)
+        datos = Image.Exif()
+        for clave in (271, 272, 306, 315, 33432):  # marca, modelo, fecha, autor, copyright
+            if todo.get(clave):
+                datos[clave] = todo[clave]
+        datos[274] = 1  # los pixeles ya salen derechos
+        utiles = (33434, 33437, 34850, 34855, 36867, 36868, 37377, 37378, 37380, 37383, 37385,
+                  37386, 37520, 37521, 37522, 41986, 41987, 41990, 42034, 42036)
+        detalle = {clave: toma[clave] for clave in utiles if clave in toma}
+        detalle[40962], detalle[40963] = ancho, alto
+        datos[0x8769] = detalle
+        return datos
+    except Exception:
+        return None  # sin datos, pero la foto se guarda igual
 
 
 def guardar(imagen, origen, carpeta, formato="JPG", lado_maximo=None):
@@ -145,10 +178,18 @@ def guardar(imagen, origen, carpeta, formato="JPG", lado_maximo=None):
     while destino.exists():  # nunca se sobrescribe una exportacion anterior
         destino = carpeta / f"{Path(origen).stem} ({n}){extension}"
         n += 1
+    opciones = {"icc_profile": PERFIL_SRGB, "dpi": (300, 300)}
+    exif = datos_camara(origen, *imagen.size)
     if formato == "JPG":
-        imagen.save(destino, quality=97, subsampling=0, icc_profile=PERFIL_SRGB, dpi=(300, 300))
+        if exif:
+            opciones["exif"] = exif
+        imagen.save(destino, quality=97, subsampling=0, **opciones)
     else:
-        imagen.save(destino, compression="tiff_lzw", icc_profile=PERFIL_SRGB, dpi=(300, 300))
+        # Sin comprimir: con compresion, Pillow no puede escribir los datos de la toma
+        if exif:
+            opciones["exif"] = Image.Exif()
+            opciones["exif"].load(exif.tobytes())
+        imagen.save(destino, **opciones)
     fecha = os.path.getmtime(origen)
     os.utime(destino, (fecha, fecha))  # conserva la fecha de la foto
     return destino

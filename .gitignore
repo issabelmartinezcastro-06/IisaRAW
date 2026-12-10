@@ -9,3 +9,9 @@ __pycache__/
 *.[jJ][pP][eE][gG]
 *.[tT][iI][fF]
 *.[tT][iI][fF][fF]
+
+# Instalador: se genera con crear_instalador.ps1
+build/
+dist/
+instalador/
+*.spec
