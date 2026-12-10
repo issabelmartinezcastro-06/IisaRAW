@@ -1,0 +1,11 @@
+# Entorno de Python
+.venv/
+__pycache__/
+*.pyc
+
+# Fotos: ni originales ni exportadas
+*.[cC][rR]2
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
