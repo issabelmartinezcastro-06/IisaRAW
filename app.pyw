@@ -1,5 +1,6 @@
 """IisaRAW: ventana para revelar y convertir fotos RAW."""
 import ctypes
+import ctypes.wintypes
 import io
 import queue
 import threading
@@ -61,6 +62,22 @@ def miniatura(ruta):
     return imagen.transpose(giros[giro]) if giro in giros else imagen
 
 
+def fotos_de(carpeta):
+    """Las fotos RAW que hay en una carpeta, ordenadas por nombre."""
+    return sorted(p for p in Path(carpeta).iterdir()
+                  if p.suffix.lower() in motor.EXTENSIONES and p.is_file() and not p.name.startswith("._"))
+
+
+def pantalla_libre(ventana):
+    """Ancho y alto de la pantalla sin contar la barra de tareas."""
+    try:
+        zona = ctypes.wintypes.RECT()
+        ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(zona), 0)
+        return zona.right - zona.left, zona.bottom - zona.top
+    except Exception:
+        return ventana.winfo_screenwidth(), ventana.winfo_screenheight() - e.px(80)
+
+
 def explicar(error):
     """Los fallos al leer el RAW, dichos para que se entiendan."""
     if isinstance(error, rawpy.LibRawError):
@@ -74,9 +91,12 @@ class App(tk.Tk):
         e.escala = self.winfo_fpixels("1i") / 96
         self.title("IisaRAW")
         self.iconbitmap(default=str(Path(__file__).with_name("icono.ico")))
-        ancho = min(e.px(1280), self.winfo_screenwidth())
-        alto = min(e.px(720), self.winfo_screenheight() - e.px(80))
-        self.geometry(f"{ancho}x{alto}")
+        libre_ancho, libre_alto = pantalla_libre(self)
+        barra_titulo = e.px(40)
+        ancho = min(e.px(1280), libre_ancho)
+        alto = min(e.px(720), libre_alto - barra_titulo)
+        x, y = (libre_ancho - ancho) // 2, max(0, (libre_alto - alto - barra_titulo) // 2)
+        self.geometry(f"{ancho}x{alto}+{x}+{y}")
         self.minsize(min(e.px(1040), ancho), min(e.px(660), alto))
         self.configure(bg=e.CREMA)
 
@@ -108,10 +128,12 @@ class App(tk.Tk):
         self.hay_pedido = threading.Event()
         threading.Thread(target=self._dibujante, daemon=True).start()
 
+        self.editor = tk.Frame(self, bg=e.CREMA)  # no se enseña hasta que haya fotos
         self._crear_cabecera()
         self._crear_tira()
         self._crear_panel()
         self._crear_centro()
+        self._crear_inicio()
         self.bind("<Up>", lambda ev: self._vecina(-1))
         self.bind("<Down>", lambda ev: self._vecina(1))
         self._poner_controles(motor.Ajustes())
@@ -123,7 +145,7 @@ class App(tk.Tk):
 
     # ---------- construcción ----------
     def _crear_cabecera(self):
-        barra = tk.Frame(self, bg=e.CIELO, padx=e.px(18), pady=e.px(8))
+        barra = tk.Frame(self.editor, bg=e.CIELO, padx=e.px(18), pady=e.px(8))
         barra.pack(side="top", fill="x")
         d = e.Dibujo(520, 50, e.CIELO)
         d.texto(4, 26, "IisaRAW", 34, e.BLANCO, tipo="titulo", borde=e.REAL, grosor=2.5)
@@ -136,17 +158,16 @@ class App(tk.Tk):
         titulo.pack(side="left")
         e.Boton(barra, "Elegir mis fotos", self.elegir_carpeta, e.AMARILLO, e.CIELO,
                 icono="carpeta").pack(side="right")
-        tk.Frame(self, bg=e.TINTA, height=e.px(2)).pack(side="top", fill="x")
+        tk.Frame(self.editor, bg=e.TINTA, height=e.px(2)).pack(side="top", fill="x")
 
     def _crear_tira(self):
-        self.tira = tk.Canvas(self, bg=e.BARRA, width=e.px(150), highlightthickness=0, yscrollincrement=e.px(20))
+        self.tira = tk.Canvas(self.editor, bg=e.BARRA, width=e.px(150), highlightthickness=0, yscrollincrement=e.px(20))
         self.tira.pack(side="left", fill="y")
         self.tira.bind("<Button-1>", self._clic_tira)
         self.tira.bind("<MouseWheel>", lambda ev: self.tira.yview_scroll(-ev.delta // 40, "units"))
-        self._pintar_tira()
 
     def _crear_panel(self):
-        panel = tk.Frame(self, bg=e.CREMA, padx=e.px(12), pady=e.px(8), width=e.px(330))
+        panel = tk.Frame(self.editor, bg=e.CREMA, padx=e.px(12), pady=e.px(8), width=e.px(330))
         panel.pack(side="right", fill="y")
         panel.pack_propagate(False)
 
@@ -205,7 +226,7 @@ class App(tk.Tk):
         etiqueta.pack()
 
     def _crear_centro(self):
-        centro = tk.Frame(self, bg=e.CREMA)
+        centro = tk.Frame(self.editor, bg=e.CREMA)
         centro.pack(side="left", fill="both", expand=True)
         self.estado = e.Imagen(centro, e.CREMA)
         self.estado.pack(side="bottom", pady=(0, e.px(6)))
@@ -221,34 +242,68 @@ class App(tk.Tk):
         self.lienzo = tk.Canvas(centro, bg=e.CREMA, highlightthickness=0, width=1, height=1)
         self.lienzo.pack(side="top", fill="both", expand=True)
         self.lienzo.bind("<Configure>", lambda ev: (self._programar_vista(), self._pintar_estado()))
-        self.boton_empezar = e.Boton(self.lienzo, "Elegir mis fotos", self.elegir_carpeta, e.AMARILLO,
-                                     e.BLANCO, ancho=220, alto=46, icono="carpeta", tam=15)
         # Fijas en los bordes: no se mueven al pasar de una foto vertical a una horizontal
         self.flechas = [e.Boton(self.lienzo, "", lambda p=paso: self._vecina(p), e.AMARILLO, ancho=42,
                                 alto=42, icono=icono) for paso, icono in ((-1, "anterior"), (1, "siguiente"))]
 
-    # ---------- dibujo ----------
-    def _pintar_bienvenida(self):
-        self.lienzo.delete("all")
-        d = e.Dibujo(440, 360, e.CREMA)
-        d.caja(14, 22, 420, 330, 20, relleno=e.SOMBRA)
-        d.caja(8, 16, 420, 330, 20, relleno=e.BLANCO, borde=e.TINTA)
-        d.caja(168, 6, 100, 22, 3, relleno=e.AMARILLO)
-        d.texto(218, 66, "¡Hola! Son 3 pasos", 28, e.TINTA, tipo="titulo", ancla="mm")
-        pasos = [("1", e.AMARILLO, "Elige tus fotos", "Las de tu Canon, Nikon o Sony."),
-                 ("2", e.MENTA, "Toca un estilo", "Ves cómo queda antes de elegir."),
+    # ---------- inicio ----------
+    def _crear_inicio(self):
+        """Primera pantalla: sin opciones de edición, solo cómo empezar."""
+        self.inicio = tk.Canvas(self, bg=e.CREMA, highlightthickness=0)
+        self.inicio.pack(fill="both", expand=True)
+        self.boton_empezar = e.Boton(self.inicio, "Elegir mis fotos", self.elegir_carpeta, e.AMARILLO,
+                                     ancho=280, alto=56, icono="carpeta", tam=18)
+        self.boton_seguir = None
+        try:
+            hay_anteriores = bool(self.carpeta) and bool(fotos_de(self.carpeta))
+        except OSError:  # la carpeta ya no está (tarjeta o disco quitado)
+            hay_anteriores = False
+        if hay_anteriores:
+            nombre = e.recortar(Path(self.carpeta).name, 220, 13, 800)
+            self.boton_seguir = e.Boton(self.inicio, f"Seguir con «{nombre}»",
+                                        lambda: self.abrir_carpeta(self.carpeta), alto=38, tam=13)
+        self._portada = self._dibujar_portada()
+        self.inicio.bind("<Configure>", lambda ev: self._colocar_inicio(ev.width, ev.height))
+
+    def _dibujar_portada(self):
+        d = e.Dibujo(840, 540, e.CREMA)
+        d.texto(420, 62, "IisaRAW", 76, e.BLANCO, tipo="titulo", ancla="mm", borde=e.REAL, grosor=4)
+        e.estrella(d, 618, 30, 22)
+        e.estrella(d, 226, 94, 12, e.AMARILLO)
+        d.caja(350, 118, 140, 28, 14, relleno=e.ROSA)
+        d.texto(420, 132, "by iisacasstro", 13.5, e.TINTA, 800, "mm")
+        d.texto(420, 172, "tus fotos, sin que se apaguen", 19, e.TINTA, 600, "mm")
+        pasos = [("1", e.AMARILLO, "Elige tus fotos", "La carpeta donde están."),
+                 ("2", e.MENTA, "Toca un estilo", "Lo ves antes de decidir."),
                  ("3", e.ROSA, "Guarda", "Tus originales no se tocan.")]
         for i, (numero, color, titulo, texto) in enumerate(pasos):
-            y = 120 + i * 52
-            d.circulo(60, y, 19, relleno=color, borde=e.TINTA)
-            d.texto(60, y, numero, 18, e.TINTA, tipo="titulo", ancla="mm")
-            d.texto(94, y - 9, titulo, 15, e.TINTA, 800)
-            d.texto(94, y + 11, texto, 12.5, e.GRIS, 500)
-        self._tarjeta = d.final()
-        x, y = self.lienzo.winfo_width() // 2, self.lienzo.winfo_height() // 2
-        self.lienzo.create_image(x, y, image=self._tarjeta)
-        self.lienzo.create_window(x, y + e.px(134), window=self.boton_empezar)
+            x = 30 + i * 268
+            d.caja(x + 6, 224, 244, 140, 18, relleno=e.SOMBRA)
+            d.caja(x, 218, 244, 140, 18, relleno=e.BLANCO, borde=e.TINTA)
+            d.caja(x + 87, 208, 70, 18, 3, relleno=color)
+            d.circulo(x + 122, 260, 20, relleno=color, borde=e.TINTA)
+            d.texto(x + 122, 260, numero, 19, e.TINTA, tipo="titulo", ancla="mm")
+            d.texto(x + 122, 305, titulo, 17, e.TINTA, 800, "mm")
+            d.texto(x + 122, 331, texto, 13, e.GRIS, 500, "mm")
+        d.texto(420, 520, "Fotos RAW de Canon (CR2, CR3), Nikon (NEF) y Sony (ARW)", 12.5, e.GRIS, 500, "mm")
+        return d.final()
 
+    def _colocar_inicio(self, ancho, alto):
+        self.inicio.delete("all")
+        x, arriba = ancho // 2, (alto - e.px(540)) // 2
+        self.inicio.create_image(x, arriba, image=self._portada, anchor="n")
+        y = 418 if self.boton_seguir else 438  # sin carpeta anterior, el botón baja al centro del hueco
+        self.inicio.create_window(x, arriba + e.px(y), window=self.boton_empezar)
+        if self.boton_seguir:
+            self.inicio.create_window(x, arriba + e.px(475), window=self.boton_seguir)
+
+    def _mostrar_editor(self):
+        if not self.editor.winfo_manager():
+            self.inicio.pack_forget()
+            self.editor.pack(fill="both", expand=True)
+            self.update_idletasks()  # para que la foto y la tira ya sepan cuánto miden
+
+    # ---------- dibujo ----------
     def _pintar_estado(self):
         ancho = max(self.lienzo.winfo_width() / e.escala - 20, 300)
         alto = 40 if self.avance is not None else 24
@@ -268,12 +323,6 @@ class App(tk.Tk):
     def _pintar_tira(self):
         self.tira.delete("all")
         self.fichas = [None] * len(self.fotos)
-        if not self.fotos:
-            d = e.Dibujo(150, 80, e.BARRA)
-            d.texto(75, 28, "Aquí saldrán", 13, e.GRIS, 600, "mm")
-            d.texto(75, 48, "tus fotos", 13, e.GRIS, 600, "mm")
-            self._aviso = d.final()
-            self.tira.create_image(0, 0, image=self._aviso, anchor="nw")
         for i in range(len(self.fotos)):
             self._pintar_ficha(i)
         self.tira.config(scrollregion=(0, 0, e.px(150), e.px(10 + 112 * len(self.fotos))))
@@ -348,8 +397,7 @@ class App(tk.Tk):
             self.abrir_carpeta(carpeta)
 
     def abrir_carpeta(self, carpeta):
-        fotos = sorted(p for p in Path(carpeta).iterdir()
-                       if p.suffix.lower() in motor.EXTENSIONES and p.is_file() and not p.name.startswith("._"))
+        fotos = fotos_de(carpeta)
         if not fotos:
             messagebox.showinfo("IisaRAW", "En esa carpeta no hay fotos RAW de Canon (CR2, CR3), Nikon (NEF) o Sony (ARW).")
             return
@@ -367,6 +415,7 @@ class App(tk.Tk):
         self.historial, self.gesto = [], None
         self.tanda += 1
         tanda = self.tanda
+        self._mostrar_editor()
         self._pintar_tira()
         self.tira.yview_moveto(0)
         self.elegir_foto(0)
@@ -550,7 +599,6 @@ class App(tk.Tk):
     def _pintar(self):
         self.pendiente = None
         if not self.fotos:
-            self._pintar_bienvenida()
             return
         self.flechas[0].place(x=e.px(4), rely=0.5, anchor="w")
         self.flechas[1].place(relx=1, x=-e.px(4), rely=0.5, anchor="e")

@@ -1,5 +1,5 @@
 ; Receta del instalador (Inno Setup). Se usa desde crear_instalador.ps1
-#define Version "1.2.0"
+#define Version "1.0.0"
 
 [Setup]
 AppId={{7C0B6C2E-4E0B-4C0E-9B7D-2D6C1A9F5E31}
