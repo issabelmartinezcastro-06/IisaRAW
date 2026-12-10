@@ -202,6 +202,9 @@ class App(tk.Tk):
         self.lienzo.bind("<Configure>", lambda ev: (self._programar_vista(), self._pintar_estado()))
         self.boton_empezar = e.Boton(self.lienzo, "Elegir mis fotos", self.elegir_carpeta, e.AMARILLO,
                                      e.BLANCO, ancho=220, alto=46, icono="carpeta", tam=15)
+        # Fijas en los bordes: no se mueven al pasar de una foto vertical a una horizontal
+        self.flechas = [e.Boton(self.lienzo, "", lambda p=paso: self._vecina(p), e.AMARILLO, ancho=42,
+                                alto=42, icono=icono) for paso, icono in ((-1, "anterior"), (1, "siguiente"))]
 
     # ---------- dibujo ----------
     def _pintar_bienvenida(self):
@@ -307,6 +310,9 @@ class App(tk.Tk):
         self.boton_una.activar(libre and self.actual is not None)
         self.boton_todas.activar(libre and bool(self.fotos))
         self.comparar.activar(self.foto is not None)
+        i = self.fotos.index(self.actual) if self.actual in self.fotos else -1
+        self.flechas[0].activar(i > 0)
+        self.flechas[1].activar(0 <= i < len(self.fotos) - 1)
         self.boton_deshacer.activar(libre and bool(self.historial))
         self.boton_aplicar.activar(libre and self.foto is not None and len(self.fotos) > 1)
         self.boton_reiniciar.activar(self.actual is not None and self._leer_controles() != motor.Ajustes())
@@ -491,13 +497,15 @@ class App(tk.Tk):
         if not self.fotos:
             self._pintar_bienvenida()
             return
+        self.flechas[0].place(x=e.px(4), rely=0.5, anchor="w")
+        self.flechas[1].place(relx=1, x=-e.px(4), rely=0.5, anchor="e")
         self.lienzo.delete("all")
         if not self.foto:
             return
         a = motor.Ajustes() if self.mostrando_original else self._leer_controles()
         ancho_lienzo, alto_lienzo = self.lienzo.winfo_width(), self.lienzo.winfo_height()
         imagen = motor.revelar(self.foto, a)
-        imagen.thumbnail((max(ancho_lienzo - e.px(56), 100), max(alto_lienzo - e.px(56), 100)), Image.LANCZOS)
+        imagen.thumbnail((max(ancho_lienzo - e.px(148), 100), max(alto_lienzo - e.px(56), 100)), Image.LANCZOS)
         self._vista = ImageTk.PhotoImage(imagen)
         x, y = ancho_lienzo // 2, alto_lienzo // 2
         medio_ancho, medio_alto = imagen.width // 2 + e.px(10), imagen.height // 2 + e.px(10)

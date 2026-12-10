@@ -9,6 +9,7 @@ Aplicación de escritorio para Windows que revela y convierte fotos CR2 de Canon
 ## Qué hace
 
 - Abre una carpeta de fotos CR2 y las enseña en miniatura.
+- Flechas a los lados de la foto para pasar de una a otra.
 - Seis estilos con vista previa: Como la cámara, Arreglar sola, Más luz, Más color, Cálida y Blanco y negro.
 - Ajuste a mano de brillo, sombras, luces, contraste, color, temperatura y nitidez.
 - Botón para ver el antes.
